@@ -2,10 +2,6 @@ name: Patch OPFaceUnlock
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - OPFaceUnlock.apk
-      - .github/workflows/patch-faceunlock.yml
 
 permissions:
   contents: read
