@@ -1,0 +1,88 @@
+name: Patch OPFaceUnlock
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - OPFaceUnlock.apk
+      - .github/workflows/patch-faceunlock.yml
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download apktool
+        run: curl -fsSL -o "$RUNNER_TEMP/apktool.jar" https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar
+
+      - name: Patch the stock APK
+        run: |
+          cat > "$RUNNER_TEMP/patch.py" <<'PY'
+          import pathlib, re, subprocess, sys, tempfile, zipfile
+
+          stock, apktool, out = sys.argv[1:4]
+
+          # method -> smali file. Each is replaced with "return false".
+          PATCHES = {
+              # Poco F1 camera data crashes the Camera2 path: use Camera1.
+              "private static useCamera2API": "camera/CameraDevice.smali",
+              # OnePlus face TrustZone app does not load here: match in the app.
+              "public static useTEE": "Config.smali",
+          }
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp = pathlib.Path(tmp)
+              run = lambda *a: subprocess.run(["java", "-jar", apktool, *a], check=True)
+              run("d", "-r", "-f", stock, "-o", str(tmp / "dec"))
+
+              for method, rel in PATCHES.items():
+                  path = tmp / "dec/smali/com/oneplus/faceunlock" / rel
+                  if not path.is_file():
+                      sys.exit(f"{rel} not found: different app version?")
+                  text, count = re.subn(
+                      rf"(\.method {method}\(\)Z\n).*?(\.end method)",
+                      r"\1    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0\n\2",
+                      path.read_text(), flags=re.S)
+                  if count != 1:
+                      sys.exit(f"{method}() not found: different app version?")
+                  path.write_text(text)
+
+              run("b", str(tmp / "dec"), "-o", str(tmp / "built.apk"))
+              new_dex = zipfile.ZipFile(tmp / "built.apk").read("classes.dex")
+
+          # Put only the new dex into the stock APK and keep the alignment,
+          # because Android loads the libraries straight from the APK.
+          old = zipfile.ZipFile(stock)
+          with zipfile.ZipFile(out, "w") as z:
+              for i in old.infolist():
+                  data = new_dex if i.filename == "classes.dex" else old.read(i)
+                  info = zipfile.ZipInfo(i.filename, i.date_time)
+                  info.compress_type = i.compress_type
+                  info.external_attr = i.external_attr
+                  if i.compress_type == zipfile.ZIP_STORED:
+                      align = 4096 if i.filename.endswith(".so") else 4
+                      pad = -(z.fp.tell() + 30 + len(i.filename.encode())) % align
+                      if pad:
+                          while pad < 4:
+                              pad += align
+                          info.extra = b"\x35\xd9" + (pad - 4).to_bytes(2, "little") + bytes(pad - 4)
+                  z.writestr(info, data)
+          print(f"Patched APK written to {out}")
+          PY
+          mkdir -p out
+          python3 -I "$RUNNER_TEMP/patch.py" "$GITHUB_WORKSPACE/OPFaceUnlock.apk" "$RUNNER_TEMP/apktool.jar" "$GITHUB_WORKSPACE/out/OPFaceUnlock.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OPFaceUnlock-patched
+          path: out/OPFaceUnlock.apk
+          if-no-files-found: error
