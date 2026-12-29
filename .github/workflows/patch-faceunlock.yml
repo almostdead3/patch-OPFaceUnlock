@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   patch:
@@ -82,3 +82,13 @@ jobs:
           name: OPFaceUnlock-patched
           path: out/OPFaceUnlock.apk
           if-no-files-found: error
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="patched-${{ github.run_number }}.${{ github.run_attempt }}"
+          gh release create "$tag" out/OPFaceUnlock.apk \
+            --target "$GITHUB_SHA" \
+            --title "OPFaceUnlock $tag" \
+            --notes "Patched from commit $GITHUB_SHA"
